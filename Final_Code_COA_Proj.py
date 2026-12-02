@@ -1,25 +1,17 @@
 # ==================================================================================================
 # Program to implement cache simulator for a 16-bit CPU with a 2-level Cache system and main memory
+# GUI front end; the cache logic lives in cache_sim.py (unit-tested in tests/)
 # ==================================================================================================
 import tkinter as tk
 import random
 
-# Constants
-CPU_ADDRESS_BITS = 16
-MAIN_MEMORY_SIZE = 64 * 1024  # 64 kB
-L1_CACHE_SIZE = 8 * 1024  # 8 kB
-L1_LINE_SIZE = 64  # bytes
-L1_CACHE_LINES = 128
-L1_VICTIM_CACHE_LINES = 4
-L2_CACHE_SIZE = 16 * 1024  # 16 kB
-L2_CACHE_LINES = 256
-WORD_SIZE = 4  # bytes
+from cache_sim import (
+    CacheSimulator, MAIN_MEMORY_SIZE, WORD_SIZE,
+    L1_CACHE_LINES, L1_VICTIM_CACHE_LINES, L2_SETS, L2_WAYS,
+    L1_TAG_BITS, L1_INDEX_BITS, OFFSET_BITS, L2_TAG_BITS, L2_SET_BITS,
+)
 
-# Initialize cache data structures with None to represent empty cache lines
-l1_cache = [None for _ in range(L1_CACHE_LINES)]
-l1_victim_cache = [None for _ in range(L1_VICTIM_CACHE_LINES)]
-l2_cache = [None for _ in range(L2_CACHE_LINES)]
-main_memory = [i for i in range(MAIN_MEMORY_SIZE // WORD_SIZE)]
+sim = CacheSimulator()
 
 # Initialize tkinter window
 window = tk.Tk()
@@ -36,80 +28,58 @@ label.grid(row=0, column=0, padx=10, pady=5)
 canvas = tk.Canvas(cpu_frame, width=200, height=100, bg="pink", bd=0, highlightthickness=0)
 canvas.grid(row=1, column=0, padx=5, pady=5)
 
-#____________________________L1_CACHE_GUI________________________________________
-# Create L1 cache text box
-l1_cache_label = tk.Label(window, text="L1 Cache", font=("Helvetica", 10, "bold"), bg="#333333", fg="white")
-l1_cache_label.grid(row=0, column=1, padx=10, pady=5, sticky="w")
-l1_cache_text = tk.Text(window, height=20, width=20, bg="light blue")
-l1_cache_text.grid(row=1, column=1, padx=10, pady=10)
-for i in range(L1_CACHE_SIZE // L1_LINE_SIZE):
-    line_data = l1_cache[i] if l1_cache[i] else "Empty"
-    l1_cache_text.insert(tk.END, f'Line {i}: {line_data}\n')
+#____________________________CACHE_GUI_HELPERS____________________________________
+def make_cache_box(title, column, height, width=24):
+    tk.Label(window, text=title, font=("Helvetica", 10, "bold"), bg="#333333", fg="white") \
+        .grid(row=0, column=column, padx=10, pady=5, sticky="w")
+    box = tk.Text(window, height=height, width=width, bg="light blue")
+    box.grid(row=1, column=column, padx=10, pady=10)
+    box.tag_config("current", background="yellow")
+    return box
 
-# Function to update the L1 cache display in the GUI
-def update_l1_cache_display(line_bits, data):
-    line_no = line_bits
-    l1_cache[line_no]=data
-    l1_cache_text.delete('1.0', tk.END)
-    
-    # Re-populate the text widget with the updated cache data
-    for index, line_data in enumerate(l1_cache):
-        if line_data is None:
-            line_data = "Empty"
-        l1_cache_text.insert(tk.END, f'Line {index}: {line_data}\n')
+def fill_box(box, lines, highlight=None):
+    box.delete('1.0', tk.END)
+    for i, text in enumerate(lines):
+        box.insert(tk.END, text + '\n', "current" if i == highlight else ())
+    if highlight is not None:
+        box.see(f"{highlight + 1}.0")
 
-#_____________________________VICTIM_CACHE_GUI___________________________________
-# Create Victim cache text box
-victim_cache_label = tk.Label(window, text="Victim Cache", font=("Helvetica", 10, "bold"), bg="#333333", fg="white")
-victim_cache_label.grid(row=0, column=2, padx=10, pady=5, sticky="w")
-victim_cache_text = tk.Text(window, height=7, width=20, bg="light blue")
-victim_cache_text.grid(row=1, column=2, padx=10, pady=10)
-for i in range(L1_VICTIM_CACHE_LINES):
-    line_data = l1_victim_cache[i] if l1_victim_cache[i] else "Empty"
-    victim_cache_text.insert(tk.END, f'Line {i}: {line_data}\n')
+l1_cache_text = make_cache_box("L1 Cache (direct-mapped)", 1, 20)
+victim_cache_text = make_cache_box("Victim Cache (LRU)", 2, 7)
+l2_cache_text = make_cache_box("L2 Cache (4-way, LRU)", 3, 20, width=30)
+main_memory_text = make_cache_box("Main Memory", 4, 20, width=30)
 
-# Function to update the Victim cache display in the GUI
-def update_victim_cache_display(line_index, data):
-    l1_victim_cache[line_index] = data
-    # Clear existing cache content
-    victim_cache_text.delete('1.0', tk.END)
-    
-    # Re-populate the text widget with the updated cache data
+def update_l1_cache_display(highlight=None):
+    lines = []
+    for i, tag in enumerate(sim.l1):
+        lines.append(f"Line {i}: " + ("Empty" if tag is None else f"tag {tag:0{L1_TAG_BITS}b}"))
+    fill_box(l1_cache_text, lines, highlight)
+
+def update_victim_cache_display():
+    lines = []
     for i in range(L1_VICTIM_CACHE_LINES):
-        line_data = l1_victim_cache[i] if l1_victim_cache[i] else "Empty"
-        victim_cache_text.insert(tk.END, f'Line {i}: {line_data}\n')
+        if i < len(sim.victim):
+            lines.append(f"{'MRU' if i == 0 else 'Line'} {i}: block {sim.victim[i]}")
+        else:
+            lines.append(f"Line {i}: Empty")
+    fill_box(victim_cache_text, lines)
 
-#_____________________________L2_CACHE_GUI___________________________________
-# Create L2 cache text box
-l2_cache_label = tk.Label(window, text="L2 Cache", font=("Helvetica", 10, "bold"), bg="#333333", fg="white")
-l2_cache_label.grid(row=0, column=3, padx=10, pady=5, sticky="w")
-l2_cache_text = tk.Text(window, height=20, width=20, bg="light blue")
-l2_cache_text.grid(row=1, column=3, padx=10, pady=10)
-for i in range(L2_CACHE_LINES):
-    line_data = l2_cache[i] if l2_cache[i] else "Empty"
-    l2_cache_text.insert(tk.END, f'Line {i}: {line_data}\n')
+def update_l2_cache_display(highlight_set=None):
+    lines = []
+    for s in range(L2_SETS):
+        ways = sim.l2[s]  # ordered MRU -> LRU
+        for w in range(L2_WAYS):
+            text = f"Set {s} Way {w}: " + (f"tag {ways[w]:0{L2_TAG_BITS}b}" if w < len(ways) else "Empty")
+            lines.append(text)
+    fill_box(l2_cache_text, lines, None if highlight_set is None else highlight_set * L2_WAYS)
 
-# Function to update the L2 cache display in the GUI
-def update_l2_cache_display():
-    # Clear existing L2 cache content
-    l2_cache_text.delete('1.0', tk.END)
-
-    # Re-populate the text widget with the updated cache data
-    for index, line_data in enumerate(l2_cache):
-        if line_data is None:
-            line_data = "Empty"
-        l2_cache_text.insert(tk.END, f'Line {index}: {line_data}\n')
-
-#_____________________________MAIN_MEMORY_GUI___________________________________
-# Create text box to display main memory contents
-main_memory_label = tk.Label(window, text="Main Memory", font=("Helvetica", 10, "bold"), bg="#333333", fg="white")
-main_memory_label.grid(row=0, column=4, padx=10, pady=5, sticky="w")
-main_memory_text = tk.Text(window, height=20, width=30, bg="light blue")
-main_memory_text.grid(row=1, column=4, padx=10, pady=10)
-# Display binary addresses in the main memory box
+# Display main memory words (address in binary : value)
 for i in range(MAIN_MEMORY_SIZE // WORD_SIZE):
-    address_binary = f"{i:016b}"
-    main_memory_text.insert(tk.END, address_binary+'\n')
+    main_memory_text.insert(tk.END, f"{i * WORD_SIZE:016b}: {sim.main_memory[i]}\n")
+
+update_l1_cache_display()
+update_victim_cache_display()
+update_l2_cache_display()
 
 #_____________________________BITS_GUI__________________________________________
 # Create text box to display the physical address
@@ -117,190 +87,87 @@ address_label = tk.Label(window, text="Physical Address: ", fg="#FFFFFF", bg="#3
 address_label.grid(row=1, column=0, padx=55, pady=3, sticky="w")
 
 physical_address_var = tk.StringVar()
-physical_address_var.set("")
 address_display_label = tk.Label(cpu_frame, textvariable=physical_address_var, fg="#FFFFFF", bg="#333333")
 address_display_label.grid(row=1, column=0, padx=45, pady=10, sticky="w")
 
-# Create text box to display tag bits
-tag_bits_label = tk.Label(window, text="Tag Bits: ", fg="#FFFFFF", bg="#333333")
-tag_bits_label.grid(row=3, column=0, padx=10, pady=5, sticky="w")
+def make_field(text, row):
+    tk.Label(window, text=text, fg="#FFFFFF", bg="#333333").grid(row=row, column=0, padx=10, pady=5, sticky="w")
+    var = tk.StringVar()
+    tk.Label(window, textvariable=var, fg="#FFFFFF", bg="#333333").grid(row=row, column=1, padx=10, pady=5, sticky="w")
+    return var
 
-tag_bits_var = tk.StringVar()
-tag_bits_var.set("")
-tag_bits_display_label = tk.Label(window, textvariable=tag_bits_var, fg="#FFFFFF", bg="#333333")
-tag_bits_display_label.grid(row=3, column=1, padx=10, pady=5, sticky="w")
-
-# Create text box to display line bits
-line_number_label = tk.Label(window, text="Line Bits: ", fg="#FFFFFF", bg="#333333")
-line_number_label.grid(row=4, column=0, padx=10, pady=5, sticky="w")
-
-line_number_var = tk.StringVar()
-line_number_var.set("")
-line_number_display_label = tk.Label(window, textvariable=line_number_var, fg="#FFFFFF", bg="#333333")
-line_number_display_label.grid(row=4, column=1, padx=10, pady=5, sticky="w")
-
-# Create text box to display byte offset
-bit_offset_label = tk.Label(window, text="Byte Offest: ", fg="#FFFFFF", bg="#333333")
-bit_offset_label.grid(row=5, column=0, padx=10, pady=5, sticky="w")
-
-bit_offset_var = tk.StringVar()
-bit_offset_var.set("")
-bit_offset_display_label = tk.Label(window, textvariable=bit_offset_var, fg="#FFFFFF", bg="#333333")
-bit_offset_display_label.grid(row=5, column=1, padx=10, pady=5, sticky="w")
+tag_bits_var = make_field(f"L1 Tag Bits ({L1_TAG_BITS}): ", 3)
+line_number_var = make_field(f"L1 Line Bits ({L1_INDEX_BITS}): ", 4)
+bit_offset_var = make_field(f"Byte Offset ({OFFSET_BITS}): ", 5)
+l2_fields_var = make_field(f"L2 Tag ({L2_TAG_BITS}) / Set ({L2_SET_BITS}): ", 6)
+stats_var = make_field("Statistics: ", 7)
 
 # Create cache result text box
-cache_result_text = tk.Text(window, height=6, width=50)
-cache_result_text.grid(row=6, column=0, columnspan=5, padx=10, pady=(0, 10))
-
-#_____________________________CACHE_MAPPING_LOGIC__________________________________________
-# Function to fetch a random integer between min and max (inclusive)
-def get_random_int(min_value, max_value):
-    return random.randint(min_value, max_value)
-
-# Function to fetch address from L1 cache
-def fetch_from_L1_cache(address):
-    # Calculate cache index, tag bits, and byte offset
-    line_bits = (address % (L1_CACHE_LINES * L1_LINE_SIZE)) // L1_LINE_SIZE
-    tag = address // (L1_CACHE_LINES * L1_LINE_SIZE)
-    byte_offset = address % L1_LINE_SIZE
-
-    # Display labels with address details
-    physical_address_var.set(f"{address:016b}")
-    tag_bits_var.set(f"{tag:03b}")
-    line_number_var.set(f"{line_bits:07b}")
-    bit_offset_var.set(f"{byte_offset:06b}")
-
-    # Check if cache index is within the valid range
-    if 0 <= line_bits < L1_CACHE_LINES:
-        # Check L1 cache 
-        if l1_cache[line_bits] is not None and l1_cache[line_bits] == tag:
-            # Cache hit in L1
-            cache_result_text.insert(tk.END, "L1 Cache Hit!\n", "hit")
-            # Update LRU access time for the line (move to the head of the linked list)
-            update_lru_in_vic_cache(line_bits)
-            return l1_cache[line_bits]
-        else:
-            # L1 cache miss
-            cache_result_text.insert(tk.END, "L1 Cache Miss!\n", "miss")
-            return fetch_from_victim_cache(address)
-    else:
-        # Invalid cache index
-        cache_result_text.insert(tk.END, "Invalid L1 Cache Index!\n", "miss")
-        return None
-
-# Function to update the LRU order of the victim cache
-def update_lru_in_vic_cache(cache_line_index):
-    # using a list to represent the LRU order
-    if not l1_victim_cache:
-        l1_victim_cache.append(cache_line_index)
-    else:
-        # Move the accessed line to the head (most recently used)
-        if cache_line_index in l1_victim_cache:
-            l1_victim_cache.remove(cache_line_index)
-        l1_victim_cache.insert(0, cache_line_index)
-
-# Function to fetch address from victim cache
-def fetch_from_victim_cache(address):
-    victim_tag_bits = address % L1_VICTIM_CACHE_LINES
-
-    if l1_victim_cache:
-        for i in range(len(l1_victim_cache)):
-            # Matching tag bits with the victim cache
-            if l1_victim_cache[i] == victim_tag_bits:
-                # Victim cache hit
-                cache_result_text.insert(tk.END, "Victim Cache Hit!\n", "hit")
-                data = l1_victim_cache[i]
-                update_victim_cache_display(i, data)
-                return data
-        # Victim cache miss
-        cache_result_text.insert(tk.END, "Victim Cache Miss!\n", "miss")
-        victim_line_to_evict = replace_line_in_victim_cache(address)
-        if victim_line_to_evict is not None:
-            # Remove the evicted line from the victim cache
-            evicted_data = l1_victim_cache.pop(victim_line_to_evict)
-            # Add the new line to the victim cache
-            l1_victim_cache.insert(victim_line_to_evict, fetch_from_L2_cache(address))
-            update_victim_cache_display(victim_line_to_evict, l1_victim_cache[victim_line_to_evict])
-            return l1_victim_cache[victim_line_to_evict]
-        else:
-            cache_result_text.insert(tk.END, "No eviction needed in Victim Cache!\n", "miss")
-            return fetch_from_L2_cache(address)
-    else:
-        cache_result_text.insert(tk.END, "Victim Cache Empty!\n", "miss")
-        return fetch_from_L2_cache(address)
-
-# Function to fetch address from the L2 cache
-def fetch_from_L2_cache(address):
-    # Calculate set index, tag, and offset
-    set_index = (address // WORD_SIZE) % (L2_CACHE_LINES // 4)
-    tag = address // ((L2_CACHE_LINES // 4) * WORD_SIZE)
-    
-    if l2_cache:
-        l2_hit = False
-        for i in range(4):
-            cache_line_index = set_index * 4 + i
-            if l2_cache[cache_line_index] == tag:
-                # L2 cache hit
-                l2_hit = True
-                data = l2_cache[cache_line_index]
-                fetch_from_L1_cache(address)  # Update L1 cache on L2 hit (optional)
-                return data
-        if not l2_hit:
-            # L2 cache miss
-            cache_result_text.insert(tk.END, "L2 Cache Miss!\n", "miss")
-            data = fetch_from_main_memory(address)  # Fetch from main memory
-            victim_line_to_evict = replace_line_in_L2_cache(set_index)
-            l2_cache[victim_line_to_evict] = data
-            update_l2_cache_display()
-            update_l1_cache_display((address % (L1_CACHE_LINES * L1_LINE_SIZE)) // L1_LINE_SIZE, data)  # Update L1 cache display
-            # Ensure we don't enter an infinite loop
-            return data
-
-# Function to return LRU line in victim cache
-def replace_line_in_victim_cache(address):
-    # Implement LRU eviction policy for the victim cache
-    if not l1_victim_cache:
-        return None  # No eviction needed if victim cache is empty
-
-    # Least Recently Used line is at the end of the LRU list
-    return len(l1_victim_cache) - 1
-
-# Function to implement LRU eviction policy for L2 cache
-def replace_line_in_L2_cache(set_index):
-
-    # Identify the starting and ending line indices within the set
-    start_line_index = set_index * 4
-    end_line_index = start_line_index + 3
-
-    # Maintain a separate LRU list for each set in L2
-    lru_list = [i for i in range(start_line_index, end_line_index + 1)]
-
-    # Least Recently Used line is at the end of the LRU list for the set
-    victim_line_to_evict = lru_list[-1]
-    lru_list.remove(victim_line_to_evict)
-    return victim_line_to_evict  # Return the line index to be evicted
-
-# Function to fetch address from main memory
-def fetch_from_main_memory(address):
-    word_index = address // WORD_SIZE
-    cache_result_text.insert(tk.END, "Found in Main Memory! Moving to Cache\n", "hit")
-    data = random.randint(0, 9)
-    return data
-
-# Function to simulate memory access 
-def access_memory():
-    cache_result_text.delete(1.0, tk.END)
-    address = get_random_int(0, MAIN_MEMORY_SIZE - 1)   # Get a random address from dummy processor
-    data = fetch_from_L1_cache(address) # Fetch address from L1 cache
-
-# Create Access Memory button
-access_memory_button = tk.Button(window, text="Access Memory", command=access_memory, bg="light green", fg="#333333",
-                                  bd=0, padx=10, pady=5)
-access_memory_button.grid(row=7, column=0, columnspan=5, padx=10, pady=(0, 10))
-
-# Configure text box styles
+cache_result_text = tk.Text(window, height=6, width=60)
+cache_result_text.grid(row=8, column=0, columnspan=5, padx=10, pady=(0, 10))
 cache_result_text.tag_config("hit", background="green", foreground="white")
 cache_result_text.tag_config("miss", background="red", foreground="white")
+cache_result_text.tag_config("info", foreground="#333333")
+
+#_____________________________ACCESS_LOGIC__________________________________________
+def show_result(r):
+    physical_address_var.set(f"{r['address']:016b}")
+    tag_bits_var.set(f"{r['l1_tag']:0{L1_TAG_BITS}b}")
+    line_number_var.set(f"{r['l1_index']:0{L1_INDEX_BITS}b}  (line {r['l1_index']})")
+    bit_offset_var.set(f"{r['offset']:0{OFFSET_BITS}b}")
+    l2_fields_var.set(f"{r['l2_tag']:0{L2_TAG_BITS}b} / {r['l2_set']:0{L2_SET_BITS}b}  (set {r['l2_set']})")
+
+    cache_result_text.delete(1.0, tk.END)
+    cache_result_text.insert(tk.END, f"Address 0x{r['address']:04X} -> served from {r['level']}, data = {r['data']}\n", "info")
+    for event in r["events"]:
+        style = "hit" if "hit" in event else ("miss" if "miss" in event else "info")
+        cache_result_text.insert(tk.END, event + "\n", style)
+
+    s = sim.stats
+    stats_var.set(f"{s['accesses']} accesses | L1 {s['l1_hits']} | Victim {s['victim_hits']} | "
+                  f"L2 {s['l2_hits']} | Memory {s['memory_accesses']} | hit rate {sim.hit_rate():.0%}")
+
+    update_l1_cache_display(r["l1_index"])
+    update_victim_cache_display()
+    update_l2_cache_display(r["l2_set"])
+
+def access_memory(address=None):
+    if address is None:
+        address = random.randint(0, MAIN_MEMORY_SIZE - 1)  # random address from dummy processor
+    show_result(sim.access(address))
+
+def access_entered_address():
+    text = address_entry.get().strip()
+    try:
+        address = int(text, 0)  # accepts decimal, 0x.. hex or 0b.. binary
+        if not 0 <= address < MAIN_MEMORY_SIZE:
+            raise ValueError
+    except ValueError:
+        cache_result_text.delete(1.0, tk.END)
+        cache_result_text.insert(tk.END, f"Enter an address between 0 and 0x{MAIN_MEMORY_SIZE - 1:04X}\n", "miss")
+        return
+    access_memory(address)
+
+def reset_caches():
+    sim.reset()
+    cache_result_text.delete(1.0, tk.END)
+    stats_var.set("")
+    update_l1_cache_display()
+    update_victim_cache_display()
+    update_l2_cache_display()
+
+controls = tk.Frame(window, bg="#333333")
+controls.grid(row=9, column=0, columnspan=5, padx=10, pady=(0, 10))
+tk.Label(controls, text="Address (e.g. 0x1A40):", fg="#FFFFFF", bg="#333333").pack(side="left", padx=5)
+address_entry = tk.Entry(controls, width=10)
+address_entry.pack(side="left", padx=5)
+address_entry.bind("<Return>", lambda _event: access_entered_address())
+tk.Button(controls, text="Access Address", command=access_entered_address, bg="light green", fg="#333333",
+          bd=0, padx=10, pady=5).pack(side="left", padx=5)
+tk.Button(controls, text="Random Access", command=access_memory, bg="light green", fg="#333333",
+          bd=0, padx=10, pady=5).pack(side="left", padx=5)
+tk.Button(controls, text="Reset", command=reset_caches, bg="#dddddd", fg="#333333",
+          bd=0, padx=10, pady=5).pack(side="left", padx=5)
 
 
 # Start the tkinter event loop
